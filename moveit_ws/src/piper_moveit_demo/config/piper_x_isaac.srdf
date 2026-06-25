@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<robot name="piper_x">
+    <group name="arm">
+        <chain base_link="base_link" tip_link="Link6"/>
+    </group>
+    <group name="gripper">
+        <joint name="joint7"/>
+        <joint name="joint8"/>
+    </group>
+    <group name="piper">
+        <group name="arm"/>
+        <group name="gripper"/>
+    </group>
+
+    <group_state name="home" group="arm">
+        <joint name="joint1" value="0"/>
+        <joint name="joint2" value="0.75"/>
+        <joint name="joint3" value="-0.85"/>
+        <joint name="joint4" value="0"/>
+        <joint name="joint5" value="0.5"/>
+        <joint name="joint6" value="0"/>
+    </group_state>
+    <group_state name="open" group="gripper">
+        <joint name="joint7" value="0.035"/>
+        <joint name="joint8" value="-0.035"/>
+    </group_state>
+    <group_state name="close" group="gripper">
+        <joint name="joint7" value="0"/>
+        <joint name="joint8" value="0"/>
+    </group_state>
+
+    <disable_collisions link1="base_link" link2="Link1" reason="Adjacent"/>
+    <disable_collisions link1="base_link" link2="Link2" reason="Never"/>
+    <disable_collisions link1="base_link" link2="Link3" reason="Never"/>
+    <disable_collisions link1="Link1" link2="Link2" reason="Adjacent"/>
+    <disable_collisions link1="Link1" link2="Link3" reason="Never"/>
+    <disable_collisions link1="Link2" link2="Link3" reason="Adjacent"/>
+    <disable_collisions link1="Link2" link2="Link4" reason="Never"/>
+    <disable_collisions link1="Link3" link2="Link4" reason="Adjacent"/>
+    <disable_collisions link1="Link3" link2="Link5" reason="Never"/>
+    <disable_collisions link1="Link3" link2="Link6" reason="Never"/>
+    <disable_collisions link1="Link3" link2="Link7" reason="Never"/>
+    <disable_collisions link1="Link3" link2="Link8" reason="Never"/>
+    <disable_collisions link1="Link4" link2="Link5" reason="Adjacent"/>
+    <disable_collisions link1="Link4" link2="Link6" reason="Never"/>
+    <disable_collisions link1="Link4" link2="Link7" reason="Never"/>
+    <disable_collisions link1="Link4" link2="Link8" reason="Never"/>
+    <disable_collisions link1="Link5" link2="Link6" reason="Adjacent"/>
+    <disable_collisions link1="Link5" link2="Link7" reason="Never"/>
+    <disable_collisions link1="Link5" link2="Link8" reason="Never"/>
+    <disable_collisions link1="Link6" link2="Link7" reason="Adjacent"/>
+    <disable_collisions link1="Link6" link2="Link8" reason="Adjacent"/>
+    <disable_collisions link1="Link7" link2="Link8" reason="Default"/>
+    <disable_collisions link1="Link6" link2="camera_stand_link" reason="Adjacent"/>
+    <disable_collisions link1="Link6" link2="d435_camera_link" reason="Adjacent"/>
+    <disable_collisions link1="Link6" link2="camera_link" reason="Never"/>
+    <disable_collisions link1="camera_stand_link" link2="d435_camera_link" reason="Never"/>
+    <disable_collisions link1="camera_stand_link" link2="camera_link" reason="Never"/>
+    <disable_collisions link1="d435_camera_link" link2="camera_bottom_screw_frame" reason="Adjacent"/>
+    <disable_collisions link1="camera_bottom_screw_frame" link2="camera_link" reason="Adjacent"/>
+</robot>

@@ -1,0 +1,76 @@
+<?xml version="1.0"?>
+<robot name="piper_with_camera" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ===== 引入原始 Piper 模型（含夹爪） ===== -->
+  <xacro:include filename="$(find piper_description)/urdf/piper_description.xacro" />
+
+  <!-- ===== 相机固定支架（安装法兰 → 相机光心） ===== -->
+  <!--
+    数值说明（需根据实际相机支架测量修改）：
+    - xyz：相机光心相对于 link6 坐标系的偏移，单位 m
+    - rpy：相机朝向，单位 rad
+      典型眼在手上朝向：相机镜头朝下（俯视工作台）
+      roll=0, pitch=1.57(朝下), yaw=0
+  -->
+  <joint name="camera_mount_joint" type="fixed">
+    <parent link="link6"/>
+    <child  link="camera_link"/>
+    <!-- ⚠️ 以下数值为示例，需要根据实物测量调整 -->
+    <origin xyz="0.06 0 0.04" rpy="0 1.5708 0"/>
+  </joint>
+
+  <link name="camera_link">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.025 0.09 0.025"/>
+      </geometry>
+      <material name="gray">
+        <color rgba="0.4 0.4 0.4 1"/>
+      </material>
+    </visual>
+    <inertial>
+      <mass value="0.05"/>
+      <origin xyz="0 0 0.01"/>
+      <inertia ixx="0.00001" ixy="0" ixz="0"
+               iyy="0.00001" iyz="0" izz="0.00001"/>
+    </inertial>
+  </link>
+
+  <!-- ===== Gazebo 深度相机传感器 ===== -->
+  <gazebo reference="camera_link">
+    <sensor type="depth" name="camera_depth">
+      <update_rate>30</update_rate>
+      <camera>
+        <horizontal_fov>1.51844</horizontal_fov>   <!-- 87° -->
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip><near>0.05</near><far>10.0</far></clip>
+      </camera>
+      <plugin name="camera_plugin" filename="libgazebo_ros_camera.so">
+        <ros>
+          <namespace>camera</namespace>
+        </ros>
+        <camera_name>camera</camera_name>
+        <frame_name>camera_link</frame_name>
+        <hack_baseline>0.06</hack_baseline>         <!-- 双目基线距(m)，模拟立体 -->
+      </plugin>
+      <plugin name="depth_plugin" filename="libgazebo_ros_depth_camera.so">
+        <ros>
+          <namespace>camera</namespace>
+        </ros>
+        <camera_name>camera</camera_name>
+        <frame_name>camera_link</frame_name>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+  <!-- ===== TF 发布（Rviz 可视化） ===== -->
+  <gazebo>
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so"/>
+  </gazebo>
+
+</robot>
