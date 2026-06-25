@@ -60,7 +60,8 @@ def lift_robot_base(text: str) -> str:
 
 
 def load_robot_description(piper_description_share: str) -> dict:
-    urdf_path = os.path.join(piper_description_share, "urdf", "piper_description_gazebo.xacro")
+    # 末端带 RealSense D435(眼在手上)的 Gazebo Piper
+    urdf_path = os.path.join(piper_description_share, "urdf", "piper_description_gazebo_d435.xacro")
     doc = xacro.parse(open(urdf_path))
     xacro.process_doc(doc)
     return {"robot_description": remove_comments(lift_robot_base(doc.toxml()))}

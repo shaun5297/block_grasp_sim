@@ -59,4 +59,11 @@
     <disable_collisions link1="link6" link2="link7" reason="Never"/>
     <disable_collisions link1="link6" link2="link8" reason="Never"/>
     <disable_collisions link1="link7" link2="link8" reason="Default"/>
+    <!-- 末端眼在手上 D435 相机:与邻近臂段关闭自碰撞(相机为 link6 下固定链) -->
+    <disable_collisions link1="camera_link" link2="link6" reason="Adjacent"/>
+    <disable_collisions link1="camera_link" link2="link5" reason="Never"/>
+    <disable_collisions link1="camera_link" link2="link4" reason="Never"/>
+    <disable_collisions link1="camera_link" link2="gripper_base" reason="Never"/>
+    <disable_collisions link1="camera_link" link2="link7" reason="Never"/>
+    <disable_collisions link1="camera_link" link2="link8" reason="Never"/>
 </robot>

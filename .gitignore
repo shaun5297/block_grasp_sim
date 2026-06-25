@@ -14,3 +14,5 @@ __pycache__/
 *.orig
 .DS_Store
 .vscode/
+frames_*.gv
+frames_*.pdf

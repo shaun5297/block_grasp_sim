@@ -90,6 +90,7 @@ constexpr double kBowlBaseZ = 0.408;             // bowl base height
 constexpr double kApproachHeight = 0.10;   // 预抓取 / 预放置在目标正上方的高度
 constexpr double kLiftHeight = 0.10;       // 抓后竖直抬升
 constexpr double kPlaceHeight = 0.12;      // 入碗前在碗上方的高度
+constexpr double kPlaceDescend = 0.06;     // 放置仅浅探到碗口上方(不进碗壁,防积木抖动),入碗靠 teleport
 // 抓取点相对方块中心抬高:让夹爪指尖闭合时不扎进桌面(指尖比 TCP 还低)。
 constexpr double kGraspClearance = 0.02;
 
@@ -247,20 +248,22 @@ public:
     stop_cube_tracking();
     snap_cube_to_link6();
 
-    // 8. 直线下探入碗
+    // 8. 直线浅探到碗口上方(不深入碗内,避免被夹的积木顶进碗壁来回抖动)
     start_cube_tracking();
-    if (!move_linear_z(-kPlaceHeight, "descend-to-place")) { stop_cube_tracking(); return false; }
+    if (!move_linear_z(-kPlaceDescend, "descend-to-place")) { stop_cube_tracking(); return false; }
     stop_cube_tracking();
     snap_cube_to_link6();
 
-    // 9. 解除附着,放下积木,开夹爪;退出抓取阶段(恢复 ACM)
+    // 9. 解除附着(恢复重力),然后开夹爪 —— 积木从夹爪自然落入正下方的碗中,
+    //    不再 teleport 到碗心,避免“积木瞬移”观感(此时 ACM 仍放行)。
     detach_cube();
-    set_entity_pose(kCubeName, cube_in_bowl_);
     if (!move_gripper(kGripperOpen)) return false;
-    if (!set_grasp_contact_allowed(false)) return false;
 
-    // 10. OMPL 回 home
+    // 10. OMPL 回 home —— 关键:此时 ACM 仍放行,夹爪在碗口附近的起始位姿不会被判
+    //     碰撞(否则就是之前 home 间歇性 abort 的根因);OMPL 会自动绕障退回。
+    //     到达 home(已远离碗/桌)后再恢复 ACM。
     if (!move_joint_ompl(kHomeJoints, "home")) return false;
+    if (!set_grasp_contact_allowed(false)) return false;
 
     RCLCPP_INFO(node_->get_logger(), "Tabletop pick-place demo finished");
     return true;
@@ -583,7 +586,7 @@ private:
         } catch (const std::exception & ex) {
           RCLCPP_WARN(node_->get_logger(), "cube tracking tick skipped: %s", ex.what());
         }
-        std::this_thread::sleep_for(33ms);
+        std::this_thread::sleep_for(15ms);   // 更高频跟随,减少快速运动时积木滞后/拖影
       }
     });
   }

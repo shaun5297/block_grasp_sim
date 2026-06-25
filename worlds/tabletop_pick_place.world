@@ -84,7 +84,8 @@
     </model>
 
     <model name="cube">
-      <pose>0.238 0.168 0.425 0 0 0</pose>
+      <!-- 与代码 cube_on_table_(0.28,-0.08,0.425)一致,避免运行时积木瞬移 -->
+      <pose>0.28 -0.08 0.425 0 0 0</pose>
       <link name="cube_link">
         <inertial>
           <mass>0.04</mass>

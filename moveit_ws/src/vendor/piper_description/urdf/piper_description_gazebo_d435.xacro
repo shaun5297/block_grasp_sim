@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<!-- Gazebo Piper(含 ros2_control / gazebo_ros_state) + 末端眼在手上 RealSense D435。
+     当前 tabletop pick-place demo 加载本文件作为 robot_description。
+     相机为 link6 下的固定链,不影响 joint1~7、MoveIt 组与抓取仿真。 -->
+<robot name="piper_with_d435" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ===== 完整 Gazebo Piper(原封不动) ===== -->
+  <xacro:include filename="$(find piper_description)/urdf/piper_description_gazebo.xacro" />
+
+  <!-- ===== RealSense D435 宏(标准坐标系 + d435.dae 网格) ===== -->
+  <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro" />
+
+  <!-- 眼在手上:D435 装在 link6,镜头朝正前方(沿 link6 +x)。
+       xyz/rpy 为初值,可按实物支架/期望视角微调(改完重新编译即可)。 -->
+  <!-- 眼在手上 D435:机身在夹爪上方(link6 -x 侧,home 姿态朝世界上方,不遮挡手指),
+       光轴沿 link6 +z = 夹爪接近目标的方向 → 相机与夹爪都对准同一目标。
+       rpy="0 -1.5708 0" 把 camera_link 的 +x(=光学帧 +z 视轴)转到 link6 +z。
+       位置/朝向均可微调:xyz 调机身位置,第三个 rpy 值调画面绕光轴的旋转。 -->
+  <!-- 俯角 -1.3(≈15°):让视线从机身偏置处汇聚到夹爪抓取点,而非严格平行手指轴。 -->
+  <xacro:sensor_d435 parent="link6" name="camera" use_nominal_extrinsics="true">
+    <origin xyz="-0.04 0 0.03" rpy="0 -1.3 0"/>
+  </xacro:sensor_d435>
+
+  <!-- ===== Gazebo 深度相机传感器(复用项目 piper_camera.xacro 的方式) =====
+       挂在 camera_link,图像帧用 D435 标准光学坐标系;话题发布在 /camera 命名空间。 -->
+  <gazebo reference="camera_link">
+    <sensor type="depth" name="d435_sensor">
+      <always_on>true</always_on>
+      <update_rate>30</update_rate>
+      <camera>
+        <horizontal_fov>1.51844</horizontal_fov>   <!-- ~87° (D435 彩色 FOV) -->
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip><near>0.05</near><far>10.0</far></clip>
+      </camera>
+      <plugin name="d435_color" filename="libgazebo_ros_camera.so">
+        <ros>
+          <namespace>camera</namespace>
+        </ros>
+        <camera_name>color</camera_name>
+        <frame_name>camera_color_optical_frame</frame_name>
+        <hack_baseline>0.0</hack_baseline>
+      </plugin>
+      <plugin name="d435_depth" filename="libgazebo_ros_depth_camera.so">
+        <ros>
+          <namespace>camera</namespace>
+        </ros>
+        <camera_name>depth</camera_name>
+        <frame_name>camera_depth_optical_frame</frame_name>
+      </plugin>
+    </sensor>
+  </gazebo>
+
+</robot>

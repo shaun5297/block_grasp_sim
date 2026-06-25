@@ -53,7 +53,8 @@ def generate_launch_description() -> LaunchDescription:
     ros_python_path = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/ros/humble/bin:" + os.environ.get("PATH", "")
 
     pkg_share = FindPackageShare(package="piper_description").find("piper_description")
-    urdf_path = os.path.join(pkg_share, "urdf", "piper_description_gazebo.xacro")
+    # 末端带 RealSense D435(眼在手上)的 Gazebo Piper
+    urdf_path = os.path.join(pkg_share, "urdf", "piper_description_gazebo_d435.xacro")
 
     doc = xacro.parse(open(urdf_path))
     xacro.process_doc(doc)
