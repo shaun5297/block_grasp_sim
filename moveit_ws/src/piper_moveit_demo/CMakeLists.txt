@@ -58,7 +58,29 @@ ament_target_dependencies(
   trajectory_msgs
 )
 
-install(TARGETS pilz_tabletop_pick_place isaac_pose_pick_place DESTINATION lib/${PROJECT_NAME})
+add_executable(anygrasp_pose_pick_place src/anygrasp_pose_pick_place.cpp)
+ament_target_dependencies(
+  anygrasp_pose_pick_place
+  gazebo_msgs
+  geometry_msgs
+  moveit_core
+  moveit_msgs
+  moveit_ros_planning
+  moveit_ros_planning_interface
+  rclcpp
+  shape_msgs
+  tf2
+  tf2_eigen
+  tf2_geometry_msgs
+  tf2_ros
+)
+
+install(TARGETS pilz_tabletop_pick_place isaac_pose_pick_place anygrasp_pose_pick_place DESTINATION lib/${PROJECT_NAME})
+install(
+  PROGRAMS scripts/publish_sim_ground_truth_grasp.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME publish_sim_ground_truth_grasp
+)
 install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
 
 ament_package()

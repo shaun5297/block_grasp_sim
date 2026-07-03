@@ -61,6 +61,14 @@ def generate_launch_description() -> LaunchDescription:
     robot_description = {"robot_description": remove_comments(lift_robot_base(doc.toxml()))}
     gui = LaunchConfiguration("gui")
 
+    gazebo_model_path = os.path.join(
+        os.path.dirname(current_dir), "gazebo_ycb", "models"
+    )
+    set_model_path = SetEnvironmentVariable(
+        name="GAZEBO_MODEL_PATH",
+        value=os.environ.get("GAZEBO_MODEL_PATH", "") + ":" + gazebo_model_path,
+    )
+
     gazebo_server = ExecuteProcess(
         cmd=[
             "gzserver",
@@ -174,6 +182,7 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription(
         [
             SetEnvironmentVariable(name="PATH", value=ros_python_path),
+            set_model_path,
             DeclareLaunchArgument("gui", default_value="true", description="Start Gazebo client GUI."),
             gazebo_server,
             gazebo_gui,

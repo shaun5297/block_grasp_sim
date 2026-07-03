@@ -84,8 +84,8 @@
     </model>
 
     <model name="cube">
-      <!-- 与代码 cube_on_table_(0.28,-0.08,0.425)一致,避免运行时积木瞬移 -->
-      <pose>0.28 -0.08 0.425 0 0 0</pose>
+      <!-- 积木底面与桌面(z=0.40)齐平: 0.40 + 0.02(半高) = 0.42 -->
+      <pose>0.28 -0.08 0.42 0 0 0</pose>
       <link name="cube_link">
         <inertial>
           <mass>0.04</mass>
@@ -167,5 +167,18 @@
         </visual>
       </link>
     </model>
+
+    <!-- YCB Apple -->
+    <include>
+      <uri>model://apple</uri>
+      <pose>0.50 -0.18 0.44 0 0 0</pose>
+    </include>
+
+    <!-- YCB Banana -->
+    <include>
+      <uri>model://banana</uri>
+      <pose>0.55 0.15 0.44 0 0 1.57</pose>
+    </include>
+
   </world>
 </sdf>

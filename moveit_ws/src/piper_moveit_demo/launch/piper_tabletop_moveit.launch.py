@@ -60,8 +60,7 @@ def lift_robot_base(text: str) -> str:
 
 
 def load_robot_description(piper_description_share: str) -> dict:
-    # 末端带 RealSense D435(眼在手上)的 Gazebo Piper
-    urdf_path = os.path.join(piper_description_share, "urdf", "piper_description_gazebo_d435.xacro")
+    urdf_path = os.path.join(piper_description_share, "urdf", "piper_description_gazebo.xacro")
     doc = xacro.parse(open(urdf_path))
     xacro.process_doc(doc)
     return {"robot_description": remove_comments(lift_robot_base(doc.toxml()))}
@@ -162,6 +161,8 @@ def move_group_parameters(config_dir: str, piper_description_share: str):
 def generate_launch_description() -> LaunchDescription:
     project_root = LaunchConfiguration("project_root")
     run_demo = LaunchConfiguration("run_demo")
+    run_anygrasp_demo = LaunchConfiguration("run_anygrasp_demo")
+    run_stage_b = LaunchConfiguration("run_stage_b")
     gui = LaunchConfiguration("gui")
 
     piper_moveit_share = get_package_share_directory("piper_with_gripper_moveit")
@@ -194,14 +195,84 @@ def generate_launch_description() -> LaunchDescription:
         condition=IfCondition(run_demo),
     )
 
+    anygrasp_demo = TimerAction(
+        period=10.0,
+        actions=[
+            Node(
+                package="piper_moveit_demo",
+                executable="anygrasp_pose_pick_place",
+                output="screen",
+                respawn=True,
+                respawn_delay=2.0,
+                parameters=move_group_parameters(config_dir, piper_description_share),
+            )
+        ],
+        condition=IfCondition(run_anygrasp_demo),
+    )
+
+    stage_b_topic = "/stage_b/ground_truth_grasp"
+    stage_b_params = {
+        "grasp_pose_topic": stage_b_topic,
+        "object_name": "cube",
+        "object_link": "cube::cube_link",
+        "object_mass": 0.04,
+        "object_ixx": 0.00001067,
+        "object_iyy": 0.00001067,
+        "object_izz": 0.00001067,
+        "wait_grasp_timeout": 90.0,
+        "use_anygrasp_orientation": False,
+        "use_planning_scene_obstacles": False,
+        "stop_after_lift": True,
+    }
+    stage_b_grasp_demo = TimerAction(
+        period=10.0,
+        actions=[
+            Node(
+                package="piper_moveit_demo",
+                executable="anygrasp_pose_pick_place",
+                output="screen",
+                parameters=move_group_parameters(config_dir, piper_description_share) + [stage_b_params],
+            )
+        ],
+        condition=IfCondition(run_stage_b),
+    )
+    stage_b_truth_pub = TimerAction(
+        period=16.0,
+        actions=[
+            Node(
+                package="piper_moveit_demo",
+                executable="publish_sim_ground_truth_grasp",
+                output="screen",
+                parameters=[
+                    {
+                        "object_name": "cube",
+                        "output_topic": stage_b_topic,
+                        "reset_object": True,
+                        "reset_x": 0.28,
+                        "reset_y": -0.08,
+                        "reset_z": 0.42,
+                        "duration_sec": 20.0,
+                        "rate_hz": 2.0,
+                    }
+                ],
+            )
+        ],
+        condition=IfCondition(run_stage_b),
+    )
+
     return LaunchDescription(
         [
             SetEnvironmentVariable(name="PATH", value=ros_python_path),
             DeclareLaunchArgument("project_root", default_value="/home/ai/Documents/syd/block_grasp_sim"),
             DeclareLaunchArgument("gui", default_value="true"),
             DeclareLaunchArgument("run_demo", default_value="false"),
+            DeclareLaunchArgument("run_anygrasp_demo", default_value="false"),
+            DeclareLaunchArgument("run_stage_b", default_value="false"),
             tabletop_world_launch,
             move_group,
             demo,
+            anygrasp_demo,
+            stage_b_grasp_demo,
+            stage_b_truth_pub,
         ]
     )

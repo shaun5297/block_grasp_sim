@@ -1,18 +1,15 @@
 // Tabletop pick-and-place demo (pose-driven, collision-aware).
 //
-// 设计要点:
-//   - 运动规划「给夹取/放置位姿 → IK + OMPL 自动避障」,不用硬编码关节角路点。
+// 设计要点(相对旧版的重构):
+//   - 运动规划改为「给夹取/放置位姿 → IK + OMPL 自动避障」,不再用硬编码关节角路点。
 //   - 障碍物(桌面 + 碗)全程留在规划场景,绝不删除。
 //   - 夹爪与积木/桌面/碗之间「物理上必然发生」的接触,通过修改 ACM(允许碰撞矩阵)
-//     白名单化:只放行夹爪三连杆 + 被夹积木 对 桌面/碗 的碰撞对;机械臂本体仍避让它们。
+//     白名单化:只放行夹爪三连杆 + 被夹积木 对 桌面/碗 的碰撞对;机械臂本体仍把它们当实体避让。
 //   - 自由空间移动用 OMPL(RRTConnect);竖直接近/抬升/入碗用 Pilz LIN 直线段。
-//   - 抓取位姿对「底座→方块」方位角自适应:积木放桌面任意位置都能复现自然俯抓姿态。
-//   - Gazebo 端用「去重力 + teleport 吸附」模拟抓取(仿真无真实夹爪抓取插件)。
+//   - Gazebo 端仍用「吸附 + 去重力 teleport」模拟抓取(仿真无真实夹爪抓取插件,属另一层问题)。
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
-#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
@@ -54,8 +51,8 @@ constexpr char kBowlName[] = "bowl";
 constexpr char kTableName[] = "table";
 constexpr char kAttachLink[] = "piper::link6";
 
-// 「俯视抓取」姿态标定参考关节角(已验证可抓到 grasp_calib_cube_ 处的方块)。
-// 仅用作一次性 FK 标定,推导抓取几何;运行时不直接发送这些角度。
+// 用于「俯视抓取」姿态标定的参考关节角(已在仿真中验证可抓到桌面方块)。
+// 仅用作一次性 FK 标定,推导出 link6 相对方块的抓取变换;运行时不再直接发送这些角度。
 const std::map<std::string, double> kPickRefJoints = {
   {"joint1", 0.615}, {"joint2", 1.675}, {"joint3", -0.58},
   {"joint4", 0.0}, {"joint5", 0.175}, {"joint6", 0.0}
@@ -67,10 +64,7 @@ const std::map<std::string, double> kHomeJoints = {
 };
 
 const std::map<std::string, double> kGripperOpen{{"joint7", 0.035}};
-// 闭合到「刚接触 4cm 方块」的开度,不要压穿:position-control 一旦命令到比方块更窄的
-// 位置就会产生巨大接触力→方块抽搐/弹飞。真正"握持"由 attach 的去重力 + teleport 完成,
-// 夹爪只需轻触做样子。调参:仍抽搐就调大(更松,趋向 0.035);要更紧就调小(有压穿风险)。
-const std::map<std::string, double> kGripperClose{{"joint7", 0.027}};
+const std::map<std::string, double> kGripperClose{{"joint7", 0.0}};
 
 // 桌面静态障碍 id(全程常驻场景)。
 const std::vector<std::string> kStaticObstacleIds = {
@@ -86,17 +80,10 @@ constexpr double kBowlRadius = 0.085;
 constexpr double kBowlHeight = 0.07;
 constexpr double kBowlBaseZ = 0.408;             // bowl base height
 
-// 运动参数(米)
-constexpr double kApproachHeight = 0.10;   // 预抓取 / 预放置在目标正上方的高度
-constexpr double kLiftHeight = 0.10;       // 抓后竖直抬升
-constexpr double kPlaceHeight = 0.12;      // 入碗前在碗上方的高度
-constexpr double kPlaceDescend = 0.06;     // 放置仅浅探到碗口上方(不进碗壁,防积木抖动),入碗靠 teleport
-// 抓取点相对方块中心抬高:让夹爪指尖闭合时不扎进桌面(指尖比 TCP 还低)。
-constexpr double kGraspClearance = 0.02;
-
-// 速度系数(0~1,相对关节/笛卡尔上限)。越大越快。
-constexpr double kArmVel = 0.4;            // OMPL 自由空间运动
-constexpr double kLinVel = 0.6;            // Pilz LIN 直线段(受 launch 里 max_trans_vel 上限约束)
+// 接近/抬升/入碗的直线段高度(米)
+constexpr double kApproachHeight = 0.10;
+constexpr double kLiftHeight = 0.08;
+constexpr double kPlaceHeight = 0.12;
 
 geometry_msgs::msg::Pose make_pose(double x, double y, double z)
 {
@@ -127,6 +114,7 @@ moveit_msgs::msg::CollisionObject make_box_object(
   box.type = shape_msgs::msg::SolidPrimitive::BOX;
   box.dimensions = {sx, sy, sz};
   obj.primitives.push_back(box);
+
   obj.primitive_poses.push_back(make_pose(x, y, z));
   return obj;
 }
@@ -145,15 +133,9 @@ moveit_msgs::msg::CollisionObject make_cylinder_object(
   cyl.type = shape_msgs::msg::SolidPrimitive::CYLINDER;
   cyl.dimensions = {height, radius};
   obj.primitives.push_back(cyl);
+
   obj.primitive_poses.push_back(make_pose(x, y, z));
   return obj;
-}
-
-geometry_msgs::msg::Pose lift_pose(const geometry_msgs::msg::Pose & pose, double dz)
-{
-  geometry_msgs::msg::Pose out = pose;
-  out.position.z += dz;
-  return out;
 }
 
 }  // namespace
@@ -173,8 +155,8 @@ public:
     apply_scene_(node_->create_client<moveit_msgs::srv::ApplyPlanningScene>("/apply_planning_scene"))
   {
     arm_.setPoseReferenceFrame("world");
-    arm_.setMaxVelocityScalingFactor(kArmVel);
-    arm_.setMaxAccelerationScalingFactor(kArmVel);
+    arm_.setMaxVelocityScalingFactor(0.2);
+    arm_.setMaxAccelerationScalingFactor(0.2);
     arm_.setPlanningTime(10.0);
     arm_.setNumPlanningAttempts(10);
     arm_.setGoalPositionTolerance(0.005);
@@ -182,14 +164,9 @@ public:
 
     gripper_.setPlanningPipelineId(kPilzPipeline);
     gripper_.setPlannerId("PTP");
-    gripper_.setMaxVelocityScalingFactor(0.5);
-    gripper_.setMaxAccelerationScalingFactor(0.5);
+    gripper_.setMaxVelocityScalingFactor(0.2);
+    gripper_.setMaxAccelerationScalingFactor(0.2);
     gripper_.setPlanningTime(5.0);
-  }
-
-  ~TabletopPickPlace()
-  {
-    stop_cube_tracking();   // 兜底:任何退出路径都确保跟踪线程被 join
   }
 
   bool run(bool reset_only)
@@ -201,8 +178,7 @@ public:
       return false;
     }
 
-    calibrate_grasp_offset();          // FK 一次性标定参考抓取位姿
-    reset_scene_state();               // 幂等:清理上一轮(可能崩溃)残留的附着/ACM
+    calibrate_grasp_offset();          // FK 一次性标定 link6←方块 抓取变换
     setup_planning_scene();            // 障碍物 + 方块(常驻)
 
     RCLCPP_INFO(node_->get_logger(), "Resetting tabletop cube pose");
@@ -213,10 +189,10 @@ public:
       return true;
     }
 
-    // 由方块/碗位姿自动反算 link6 目标位姿;抓取点抬高 kGraspClearance 防指尖撞桌。
-    const auto grasp = lift_pose(grasp_link6_pose(cube_on_table_), kGraspClearance);
+    // 计算各目标位姿:由方块/碗位姿自动反算 link6 目标位姿
+    const auto grasp = grasp_link6_pose(cube_on_table_);
     const auto pre_grasp = lift_pose(grasp, kApproachHeight);
-    const auto place = lift_pose(grasp_link6_pose(cube_in_bowl_), kGraspClearance);
+    const auto place = grasp_link6_pose(cube_in_bowl_);
     const auto pre_place = lift_pose(place, kPlaceHeight);
 
     // 1. 回 home(OMPL 关节目标),开夹爪
@@ -232,12 +208,12 @@ public:
     // 4. 直线下探到抓取位姿(Pilz LIN)
     if (!move_linear_z(-kApproachHeight, "descend-to-grasp")) return false;
 
-    // 5. 先稳定方块再闭合:去重力 + 附着 + 启动跟踪(teleport 锁住方块),再轻闭夹爪。
+    // 5. 闭夹爪并附着积木(MoveIt attached object + Gazebo 吸附)
+    if (!move_gripper(kGripperClose)) return false;
     attach_cube();
-    start_cube_tracking();
-    if (!move_gripper(kGripperClose)) { stop_cube_tracking(); return false; }
 
-    // 6. 直线抬起,离开桌面(跟踪持续)
+    // 6. 直线抬起,离开桌面
+    start_cube_tracking();
     if (!move_linear_z(kLiftHeight, "lift")) { stop_cube_tracking(); return false; }
     stop_cube_tracking();
     snap_cube_to_link6();
@@ -248,22 +224,20 @@ public:
     stop_cube_tracking();
     snap_cube_to_link6();
 
-    // 8. 直线浅探到碗口上方(不深入碗内,避免被夹的积木顶进碗壁来回抖动)
+    // 8. 直线下探入碗
     start_cube_tracking();
-    if (!move_linear_z(-kPlaceDescend, "descend-to-place")) { stop_cube_tracking(); return false; }
+    if (!move_linear_z(-kPlaceHeight, "descend-to-place")) { stop_cube_tracking(); return false; }
     stop_cube_tracking();
     snap_cube_to_link6();
 
-    // 9. 解除附着(恢复重力),然后开夹爪 —— 积木从夹爪自然落入正下方的碗中,
-    //    不再 teleport 到碗心,避免“积木瞬移”观感(此时 ACM 仍放行)。
+    // 9. 解除附着,放下积木,开夹爪;退出抓取阶段(恢复 ACM)
     detach_cube();
+    set_entity_pose(kCubeName, cube_in_bowl_);
     if (!move_gripper(kGripperOpen)) return false;
-
-    // 10. OMPL 回 home —— 关键:此时 ACM 仍放行,夹爪在碗口附近的起始位姿不会被判
-    //     碰撞(否则就是之前 home 间歇性 abort 的根因);OMPL 会自动绕障退回。
-    //     到达 home(已远离碗/桌)后再恢复 ACM。
-    if (!move_joint_ompl(kHomeJoints, "home")) return false;
     if (!set_grasp_contact_allowed(false)) return false;
+
+    // 10. OMPL 回 home
+    if (!move_joint_ompl(kHomeJoints, "home")) return false;
 
     RCLCPP_INFO(node_->get_logger(), "Tabletop pick-place demo finished");
     return true;
@@ -271,9 +245,11 @@ public:
 
 private:
   // ------------------------------------------------------------------
-  // 抓取位姿标定(方位角自适应)
+  // 抓取位姿标定(由方块位姿 → link6 目标位姿)
   // ------------------------------------------------------------------
 
+  // 用参考关节角做一次 FK,得到 link6 在 world 下的参考位姿,再除以方块参考位姿,
+  // 得到固定的「方块坐标系 → link6」变换。之后任意方块位姿都能据此反算 link6 目标。
   void calibrate_grasp_offset()
   {
     moveit::core::RobotState state(arm_.getRobotModel());
@@ -284,58 +260,41 @@ private:
     }
     state.update();
 
-    link6_ref_ = state.getGlobalLinkTransform(kArmTipLink);
+    const Eigen::Isometry3d link6_ref = state.getGlobalLinkTransform(kArmTipLink);
+    Eigen::Isometry3d cube_ref;
+    tf2::fromMsg(cube_on_table_, cube_ref);
+    grasp_offset_ = cube_ref.inverse() * link6_ref;   // T_cube→link6
 
-    const Eigen::Vector3d t = link6_ref_.translation();
+    const Eigen::Vector3d t = link6_ref.translation();
     RCLCPP_INFO(node_->get_logger(),
-      "Calibrated grasp: ref link6 at world [%.3f, %.3f, %.3f]; above cube z=%.3f",
-      t.x(), t.y(), t.z(), t.z() - grasp_calib_cube_.position.z);
+      "Calibrated grasp: ref link6 at world [%.3f, %.3f, %.3f]; offset above cube z=%.3f",
+      t.x(), t.y(), t.z(), t.z() - cube_on_table_.position.z);
   }
 
-  // 由方块位姿反算 link6 目标位姿(方位角自适应):把参考抓取整体绕底座 z 轴旋转
-  // Δazimuth = atan2(新)-atan2(参考),在桌面任意位置复现等价的自然俯抓姿态,IK 稳定。
   geometry_msgs::msg::Pose grasp_link6_pose(const geometry_msgs::msg::Pose & object_pose) const
   {
-    const Eigen::Vector3d cube_ref(
-      grasp_calib_cube_.position.x, grasp_calib_cube_.position.y, grasp_calib_cube_.position.z);
-    const Eigen::Vector3d obj(
-      object_pose.position.x, object_pose.position.y, object_pose.position.z);
+    Eigen::Isometry3d obj;
+    tf2::fromMsg(object_pose, obj);
+    return tf2::toMsg(obj * grasp_offset_);
+  }
 
-    const double az_ref = std::atan2(cube_ref.y(), cube_ref.x());
-    const double az_new = std::atan2(obj.y(), obj.x());
-    const Eigen::AngleAxisd Rz(az_new - az_ref, Eigen::Vector3d::UnitZ());
-
-    Eigen::Isometry3d link6 = Eigen::Isometry3d::Identity();
-    link6.linear() = Rz.toRotationMatrix() * link6_ref_.linear();
-    link6.translation() = obj + Rz * (link6_ref_.translation() - cube_ref);
-    return tf2::toMsg(link6);
+  static geometry_msgs::msg::Pose lift_pose(const geometry_msgs::msg::Pose & pose, double dz)
+  {
+    geometry_msgs::msg::Pose out = pose;
+    out.position.z += dz;
+    return out;
   }
 
   // ------------------------------------------------------------------
   // Planning scene — collision objects(常驻)
   // ------------------------------------------------------------------
 
-  // move_group 是常驻进程,跨 demo 重启保留场景。若上一轮在抓取中途崩溃,方块可能仍
-  // attach 在 link6、ACM 仍放行,导致本轮规划被残留物碰撞而 abort。启动时主动清理。
-  void reset_scene_state()
-  {
-    moveit_msgs::msg::AttachedCollisionObject detach;
-    detach.link_name = kArmTipLink;
-    detach.object.id = kCubeName;
-    detach.object.operation = moveit_msgs::msg::CollisionObject::REMOVE;
-    planning_scene_interface_.applyAttachedCollisionObject(detach);
-    std::this_thread::sleep_for(200ms);
-
-    set_grasp_contact_allowed(false);   // 恢复 ACM(若上一轮没来得及恢复)
-    RCLCPP_INFO(node_->get_logger(), "Planning scene state reset (detach leftover cube, restore ACM)");
-  }
-
   void setup_planning_scene()
   {
     add_static_obstacles();
     add_cube_to_scene(cube_on_table_);
     RCLCPP_INFO(node_->get_logger(),
-      "Planning scene: %zu static obstacles (table + bowl) + cube. Obstacles stay the whole time.",
+      "Planning scene: %zu static obstacles (table + bowl) + cube. Obstacles stay in scene the whole time.",
       kStaticObstacleIds.size());
   }
 
@@ -364,6 +323,7 @@ private:
 
   bool set_grasp_contact_allowed(bool allow)
   {
+    // 1. 取当前完整 ACM(diff 提交时 ACM 是整体替换,必须基于现状修改)
     auto get_req = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
     get_req->components.components = moveit_msgs::msg::PlanningSceneComponents::ALLOWED_COLLISION_MATRIX;
     auto get_future = get_scene_->async_send_request(get_req);
@@ -373,6 +333,7 @@ private:
     }
     moveit_msgs::msg::AllowedCollisionMatrix acm = get_future.get()->scene.allowed_collision_matrix;
 
+    // 2. 放行/恢复 夹爪连杆×障碍、夹爪连杆×积木、积木×障碍 的碰撞对
     for (const auto & link : kGripperLinks) {
       for (const auto & obs : kStaticObstacleIds) {
         acm_set(acm, link, obs, allow);
@@ -383,6 +344,7 @@ private:
       acm_set(acm, kCubeName, obs, allow);
     }
 
+    // 3. 以 diff 提交修改后的 ACM
     auto apply_req = std::make_shared<moveit_msgs::srv::ApplyPlanningScene::Request>();
     apply_req->scene.is_diff = true;
     apply_req->scene.robot_state.is_diff = true;
@@ -394,7 +356,7 @@ private:
     }
     RCLCPP_INFO(node_->get_logger(),
       "Grasp contact %s (gripper+cube vs table/bowl)", allow ? "ALLOWED" : "restored");
-    std::this_thread::sleep_for(300ms);
+    std::this_thread::sleep_for(300ms);  // let the scene update propagate
     return true;
   }
 
@@ -404,6 +366,7 @@ private:
     if (it != acm.entry_names.end()) {
       return static_cast<std::size_t>(std::distance(acm.entry_names.begin(), it));
     }
+    // 新增一行一列(默认 false)
     acm.entry_names.push_back(name);
     for (auto & row : acm.entry_values) {
       row.enabled.push_back(false);
@@ -466,15 +429,10 @@ private:
     request->name = name;
     request->reference_frame = "world";
     auto future = get_entity_->async_send_request(request);
-    if (future.wait_for(3s) != std::future_status::ready) {
-      throw std::runtime_error("Timeout getting entity state: " + name);
-    }
-    // 只 get 一次:FutureAndRequestId 首次 get() 后状态即失效。
-    auto response = future.get();
-    if (!response->success) {
+    if (future.wait_for(3s) != std::future_status::ready || !future.get()->success) {
       throw std::runtime_error("Failed to get entity state: " + name);
     }
-    return response->state.pose;
+    return future.get()->state.pose;
   }
 
   void set_entity_pose(const std::string & name, const geometry_msgs::msg::Pose & pose)
@@ -483,7 +441,7 @@ private:
     request->state = gazebo_msgs::msg::EntityState();
     request->state.name = name;
     request->state.pose = pose;
-    request->state.reference_frame = "world";   // twist 默认全 0 → 每次 teleport 清零速度,防飞
+    request->state.reference_frame = "world";
     auto future = set_entity_->async_send_request(request);
     future.wait_for(2s);
   }
@@ -509,9 +467,6 @@ private:
 
   void attach_cube()
   {
-    // 先去重力:方块脱离自由物理体,闭爪接触不会把它弹飞。
-    set_cube_gravity(false);
-
     auto cube_pose = get_entity_pose(kCubeName);
     auto link6_pose = get_entity_pose(kAttachLink);
 
@@ -523,6 +478,10 @@ private:
       "Cube attached to %s, offset: [%.3f, %.3f, %.3f]",
       kAttachLink, cube_offset_.x, cube_offset_.y, cube_offset_.z);
 
+    set_cube_gravity(false);   // Gazebo: 去重力避免物理与 teleport 打架
+
+    // MoveIt: 把积木作为 attached object 挂到 link6,并把夹爪连杆设为 touch_links,
+    // 使「被夹积木与夹爪的接触」合法。
     moveit_msgs::msg::AttachedCollisionObject attached;
     attached.link_name = kArmTipLink;
     attached.touch_links = kGripperLinks;
@@ -558,7 +517,6 @@ private:
   void detach_cube()
   {
     moveit_msgs::msg::AttachedCollisionObject detach_req;
-    detach_req.link_name = kArmTipLink;
     detach_req.object.id = kCubeName;
     detach_req.object.operation = moveit_msgs::msg::CollisionObject::REMOVE;
     planning_scene_interface_.applyAttachedCollisionObject(detach_req);
@@ -567,51 +525,39 @@ private:
 
     set_cube_gravity(true);     // Gazebo: 恢复重力,积木自然落入碗中
 
-    std::this_thread::sleep_for(300ms);
+    std::this_thread::sleep_for(300ms);  // let detach propagate
     add_cube_to_scene(cube_in_bowl_);     // 把积木作为障碍加回(供回 home 避让)
   }
 
-  // 跟踪必须跑在独立线程,不能用 create_wall_timer:定时器回调跑在单线程执行器上,
-  // 而 snap → get_entity_pose 用 future.wait_for() 同步等待响应——响应又得靠同一个
-  // 执行器线程去处理,于是自锁死等超时。独立线程与执行器解耦,wait_for 正常工作。
-  void start_cube_tracking()
+  void timer_tick()
   {
-    if (tracking_active_.exchange(true)) {
+    if (cube_offset_.x == 0.0 && cube_offset_.y == 0.0 && cube_offset_.z == 0.0) {
       return;
     }
-    tracking_thread_ = std::thread([this]() {
-      while (tracking_active_) {
-        try {
-          snap_cube_to_link6();
-        } catch (const std::exception & ex) {
-          RCLCPP_WARN(node_->get_logger(), "cube tracking tick skipped: %s", ex.what());
-        }
-        std::this_thread::sleep_for(15ms);   // 更高频跟随,减少快速运动时积木滞后/拖影
-      }
-    });
+    snap_cube_to_link6();
+  }
+
+  void start_cube_tracking()
+  {
+    tracking_timer_ = node_->create_wall_timer(
+      std::chrono::milliseconds(33),
+      std::bind(&TabletopPickPlace::timer_tick, this));
   }
 
   void stop_cube_tracking()
   {
-    if (!tracking_active_.exchange(false)) {
-      return;
-    }
-    if (tracking_thread_.joinable()) {
-      tracking_thread_.join();
-    }
+    tracking_timer_.reset();
   }
 
   // ------------------------------------------------------------------
   // Motion primitives
   // ------------------------------------------------------------------
 
-  // 自由空间避障:OMPL + 位姿目标(link6)。规划器自动绕开碗/桌。
+  // 自由空间避障运动:OMPL + 位姿目标(link6)。规划器自动绕开碗/桌。
   bool move_pose_ompl(const geometry_msgs::msg::Pose & pose, const std::string & label)
   {
     arm_.setPlanningPipelineId(kOmplPipeline);
     arm_.setPlannerId(kOmplPlanner);
-    arm_.setMaxVelocityScalingFactor(kArmVel);
-    arm_.setMaxAccelerationScalingFactor(kArmVel);
     arm_.setStartStateToCurrentState();
     arm_.clearPoseTargets();
     arm_.setPoseTarget(pose, kArmTipLink);
@@ -631,13 +577,11 @@ private:
     return true;
   }
 
-  // 自由空间避障:OMPL + 关节目标(用于 home)。
+  // 自由空间避障运动:OMPL + 关节目标(用于 home)。
   bool move_joint_ompl(const std::map<std::string, double> & target, const std::string & label)
   {
     arm_.setPlanningPipelineId(kOmplPipeline);
     arm_.setPlannerId(kOmplPlanner);
-    arm_.setMaxVelocityScalingFactor(kArmVel);
-    arm_.setMaxAccelerationScalingFactor(kArmVel);
     arm_.setStartStateToCurrentState();
     arm_.clearPoseTargets();
     arm_.setJointValueTarget(target);
@@ -661,8 +605,8 @@ private:
   {
     arm_.setPlanningPipelineId(kPilzPipeline);
     arm_.setPlannerId(kLinPlanner);
-    arm_.setMaxVelocityScalingFactor(kLinVel);
-    arm_.setMaxAccelerationScalingFactor(kLinVel);
+    arm_.setMaxVelocityScalingFactor(0.05);
+    arm_.setMaxAccelerationScalingFactor(0.05);
     arm_.setStartStateToCurrentState();
 
     auto pose = arm_.getCurrentPose(kArmTipLink).pose;
@@ -675,8 +619,8 @@ private:
     const bool ok = moveit_ok(arm_.plan(plan)) && moveit_ok(arm_.execute(plan));
 
     arm_.clearPoseTargets();
-    arm_.setMaxVelocityScalingFactor(kArmVel);
-    arm_.setMaxAccelerationScalingFactor(kArmVel);
+    arm_.setMaxVelocityScalingFactor(0.2);
+    arm_.setMaxAccelerationScalingFactor(0.2);
     if (!ok) {
       RCLCPP_ERROR(node_->get_logger(), "Pilz LIN failed for '%s'", label.c_str());
       return false;
@@ -702,7 +646,7 @@ private:
 
   void settle()
   {
-    std::this_thread::sleep_for(250ms);
+    std::this_thread::sleep_for(500ms);
   }
 
   // ------------------------------------------------------------------
@@ -719,15 +663,11 @@ private:
   rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedPtr get_scene_;
   rclcpp::Client<moveit_msgs::srv::ApplyPlanningScene>::SharedPtr apply_scene_;
 
-  Eigen::Isometry3d link6_ref_ = Eigen::Isometry3d::Identity();  // FK(kPickRefJoints) 参考抓取位姿
+  Eigen::Isometry3d grasp_offset_ = Eigen::Isometry3d::Identity();  // T_cube→link6
   geometry_msgs::msg::Point cube_offset_{};
-  std::atomic<bool> tracking_active_{false};
-  std::thread tracking_thread_;
+  rclcpp::TimerBase::SharedPtr tracking_timer_;
 
-  // 标定参考位置:kPickRefJoints 实际抓到的位置,固定不动(仅供标定)。
-  const geometry_msgs::msg::Pose grasp_calib_cube_ = make_pose(0.238, 0.168, 0.425);
-  // 积木实际摆放位置:挪到远离碗的一侧(碗在 +y 0.258 侧),距碗心约 0.34m。
-  const geometry_msgs::msg::Pose cube_on_table_ = make_pose(0.28, -0.08, 0.425);
+  const geometry_msgs::msg::Pose cube_on_table_ = make_pose(0.238, 0.168, 0.425);
   const geometry_msgs::msg::Pose cube_in_bowl_ = make_pose(0.33, 0.258, 0.450);
 };
 
@@ -735,6 +675,8 @@ int main(int argc, char ** argv)
 {
   rclcpp::init(argc, argv);
   // 强制使用仿真时间:本 demo 针对 Gazebo,joint_states/clock 均为 sim time。
+  // 否则 setStartStateToCurrentState()/getCurrentPose() 会因墙上时间与 sim 时间戳
+  // 不匹配而取不到当前状态,导致直线段规划从错误起点失败。
   auto node = rclcpp::Node::make_shared(
     "piper_tabletop_pick_place",
     rclcpp::NodeOptions()

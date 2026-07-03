@@ -16,7 +16,11 @@
        光轴沿 link6 +z = 夹爪接近目标的方向 → 相机与夹爪都对准同一目标。
        rpy="0 -1.5708 0" 把 camera_link 的 +x(=光学帧 +z 视轴)转到 link6 +z。
        位置/朝向均可微调:xyz 调机身位置,第三个 rpy 值调画面绕光轴的旋转。 -->
-  <!-- 俯角 -1.3(≈15°):让视线从机身偏置处汇聚到夹爪抓取点,而非严格平行手指轴。 -->
+  <!-- 俯角 -1.3(≈15°):让相机在 home 姿态俯视桌面工作区。
+       实验结论:改 -1.5708(光轴沿 link6 +z)会使 home 姿态下光轴近水平,桌面香蕉
+       距离 >1.5m 超出 far-clip,感知拿不到点云,故此俯角是必要的、不能动。
+       已知问题:该俯角下点云转 world 存在约 0.16m 系统偏差(Gazebo 深度相机渲染
+       光心与 TF camera_color_optical_frame 不完全一致),应在下游位姿做标定补偿。 -->
   <xacro:sensor_d435 parent="link6" name="camera" use_nominal_extrinsics="true">
     <origin xyz="-0.04 0 0.03" rpy="0 -1.3 0"/>
   </xacro:sensor_d435>
@@ -34,7 +38,7 @@
           <height>480</height>
           <format>R8G8B8</format>
         </image>
-        <clip><near>0.05</near><far>10.0</far></clip>
+        <clip><near>0.05</near><far>1.5</far></clip>   <!-- 收紧远裁剪到桌面工作范围,避免背景10m假点铺成大平面/深度图全黑 -->
       </camera>
       <plugin name="d435_color" filename="libgazebo_ros_camera.so">
         <ros>

@@ -15,6 +15,7 @@
   <depend>moveit_msgs</depend>
   <depend>moveit_ros_planning</depend>
   <depend>moveit_ros_planning_interface</depend>
+  <depend>rclpy</depend>
   <depend>rclcpp_action</depend>
   <depend>rclcpp</depend>
   <depend>shape_msgs</depend>

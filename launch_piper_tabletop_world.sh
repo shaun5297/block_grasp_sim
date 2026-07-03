@@ -16,6 +16,9 @@ set -u
 # ROS Humble on this machine is built for /usr/bin/python3. Keep it before conda.
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/opt/ros/humble/bin:${PATH}"
 
+# Add YCB models to Gazebo model path
+export GAZEBO_MODEL_PATH="${GAZEBO_MODEL_PATH:+${GAZEBO_MODEL_PATH}:}/home/ai/Documents/syd/gazebo_ycb/models"
+
 GUI="${1:-true}"
 if [[ -z "${DISPLAY:-}" && "${GUI}" == "true" ]]; then
   echo "WARN: DISPLAY is empty. Falling back to headless Gazebo server." >&2
